@@ -4927,7 +4927,7 @@ function tsBrandApplyQuoteForRole_() {   // called by launchApp in the non-agent
    tsBrandSystem_ uses the maths of tsMpPaint_ (My Profile) EXACTLY (same expressions, returned instead of painted) plus light, chip and acc (the two readability-guarded values).
    TS_QOTO_DEFAULT_ROW picks the row for the key terracotta, a blank and an unknown key: 'orange' = row (A), the Orange row by the maths from #c65b2b (ships, owner 2a);
    'qotoblue' = row (B), the hand-set Qoto Blue row (built and tested, not shipped). */
-var TS_QOTO_DEFAULT_ROW = 'orange';
+var TS_QOTO_DEFAULT_ROW = 'qotoblue';
 var TS_QOTO_ROW_B = { color: '#2e54b8', start: '#0f1b3d', mid: '#5b7fd6', ink: '#0f1b3d', text: '#fff', tint: '#e7edfa', soft: '#f4f7fc', border: '#dce3f0' };
 function tsBrandHexOf_(x) {   // a key, a legacy key or a raw #rrggbb -> '#rrggbb' (lower case); '' = the default row (terracotta, blank, unknown)
   var k = String(x == null ? '' : x).trim().toLowerCase(), i, c;
