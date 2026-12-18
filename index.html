@@ -1839,7 +1839,7 @@ input[type="date"]#quickStartDate:focus {
       <input type="password" id="passInput" class="login-input" placeholder="Password" style="letter-spacing:.25em;">
     </div>
     <div id="signup-fields" class="hidden" style="text-align:left;">
-      <div id="signupFreeForever">Free forever <span style="font-weight:600;">· no charge for quotes or PDFs</span></div>
+      <div id="signupFreeForever">Free plan, 15 quotes + 15 PDFs a day (India time), plans may change with 30 days' notice</div>
       <div style="margin-bottom:8px;"><label style="font-size:9px;font-weight:700;color:var(--q-muted);text-transform:uppercase;display:block;margin-bottom:3px;">Travel Agency Name</label><input type="text" id="signupAgency" class="login-input" placeholder="e.g. Sunrise Travels Pvt Ltd"></div>
       <div style="margin-bottom:8px;"><label style="font-size:9px;font-weight:700;color:var(--q-muted);text-transform:uppercase;display:block;margin-bottom:3px;">Your Full Name</label><input type="text" id="signupPerson" class="login-input" placeholder="First and last name"></div>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px;">
@@ -1893,7 +1893,7 @@ input[type="date"]#quickStartDate:focus {
   <button id="navBtn-agents" class="ts-nav-btn admin-only-tab" style="display:none;" onclick="switchAdminTab('agents')">🏢 Agents</button>
   <button id="navBtn-business" class="ts-nav-btn admin-only-tab" style="display:none;" onclick="switchAdminTab('business')">▦ Business</button>
   <div class="ts-nav-right">
-    <span id="freeForeverPill" title="No charge for quotes or PDFs">Free forever</span>
+    <span id="freeForeverPill" title="Free plan, 15 quotes + 15 PDFs a day (India time), plans may change with 30 days' notice">Free plan</span>
     <div id="walletBadge" onclick="toggleWalletDropdown()">
       <span style="color:var(--q-blue);font-size:10px;font-weight:700;opacity:.7;">WALLET</span>
       <span id="walletBalanceDisplay" style="color:#16a34a;font-size:13px;font-weight:800;">₹0</span>
@@ -6901,7 +6901,7 @@ function suggestBudgets() {
     _lastBudgetSuggestion = { hotelMid, landMid };
 
     // Suggestions in gross (client) terms — add markup so agent enters what client pays
-    const mPct = Number(document.getElementById('markupInput').value) || 0;
+    const mPct = tsMarkupPct();
     const grossUp = 1 + (mPct / 100);
     const hotelLowGross  = Math.round(hotelLow  * grossUp / 1000) * 1000;
     const hotelHighGross = Math.round(hotelHigh * grossUp / 1000) * 1000;
@@ -8627,7 +8627,7 @@ function runOptimizer(reoptimizeHotels = false, reoptimizeSights = false, skipRo
     const paxCount = config.totalPax;
     const hBudgetClient    = Number(document.getElementById('hotelBudget').value) || 0;
     const landBudgetClient = Number(document.getElementById('sightBudget').value) || 0;
-    const mPct             = Number(document.getElementById('markupInput').value) || 0;
+    const mPct             = tsMarkupPct();
     const markupDivisor    = 1 + (mPct / 100);   // e.g. 1.15 for 15%
 
     // Deduct markup from client budgets to get NET caps for selection
@@ -9994,7 +9994,7 @@ function calculateBudgetInvestment() {
     const tNet  = selectedTransfers.reduce((sum, t) => sum + (Number(t.vehiclePrice || t.avgPrice) || 0), 0);
     const icNet = selectedIntercity.reduce((sum, ic) => sum + Number(ic.price) * totalPax, 0);
 
-    const mPct    = Number(document.getElementById('markupInput').value) || 0;
+    const mPct    = tsMarkupPct();
     const gstMode = document.querySelector('input[name="gstMode"]:checked')?.value || 'none';
 
     const sdNet     = tsSdNetInr_();   // SELF-DRIVE (#166): car NET, markup + GST on top like trains; 0 when off
@@ -12567,7 +12567,7 @@ function _buildCurrentPayload() {
         roomsRequired: cfg.roomsRequired,
         hotelBudget: document.getElementById('hotelBudget').value,
         sightBudget: document.getElementById('sightBudget').value,
-        markup:      document.getElementById('markupInput').value,
+        markup:      String(tsMarkupPct()),
         gstMode:     document.querySelector('input[name="gstMode"]:checked')?.value || 'none',
         vehicleType: document.getElementById('vehicleTypeSelect')?.value || 'auto',
         // genId — stitch the proposal↔saved join. Set ONLY by a fresh Auto-Build or by
@@ -16670,7 +16670,7 @@ function tsLimitMessage_(res) {
     var m = String(res.message == null ? '' : res.message).trim();
     // the save route says limit:true. The PDF / WhatsApp delivery route (authorizeDelivery) returns { allowed:false, charge:0, message } with no
     // flag: recognise it by the backend's fixed wording (Billing.gs FF_MSG_PDF: "You've reached today's limit of ..."), and never when a charge happened.
-    var deliveryLimit = res.allowed === false && res.charged !== true && /^You've reached today's limit of /i.test(m);
+    var deliveryLimit = res.allowed === false && res.charged !== true && /^You've reached today's (fair-usage )?limit of /i.test(m);
     if (res.limit !== true && !deliveryLimit) return '';
     return m || TS_LIMIT_FALLBACK_MSG_;
 }
@@ -17435,7 +17435,7 @@ window.__tsPd = { on: TS_PROFDEF_ON, loaded: false, loading: false, launched: fa
   function apply() {   // writes the two EXISTING inputs, then fires their own events so the page recalculates exactly as when the agent types
     if (!S.loaded) return;
     var m = el('markupInput');
-    if (m && S.markup !== null) { m.value = String(S.markup); fire(m, 'input'); }
+    if (m) { m.value = String(S.markup === null ? 15 : S.markup); fire(m, 'input'); }   // an empty default = the standard 15 (also after a default was cleared in this page session)
     if (S.gst) { var r = el(GST_ID[S.gst]); if (r) { r.checked = true; fire(r, 'change'); } }
   }
   function fill() {   // the card shows what is saved
@@ -17510,6 +17510,7 @@ window.__tsPd = { on: TS_PROFDEF_ON, loaded: false, loading: false, launched: fa
   }
   function wire() {   // real typing and clicking (isTrusted) mark the form as touched; this block's own events do not
     var m = el('markupInput');
+    if (m) m.setAttribute('autocomplete', 'off');   // the browser must not restore an old typed value into the field on reload / back
     if (m) m.addEventListener('input', function (ev) { if (ev.isTrusted) S.touched = true; });
     var rs = document.querySelectorAll('input[name="gstMode"]');
     for (var i = 0; i < rs.length; i++) rs[i].addEventListener('change', function (ev) { if (ev.isTrusted) S.touched = true; });
