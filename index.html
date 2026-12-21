@@ -1849,7 +1849,7 @@ input[type="date"]#quickStartDate:focus {
     </div>
     <button id="authBtn" class="login-btn" onclick="handleAuth()">Unlock System</button>
     <p id="loginError" class="hidden" style="color:var(--red);font-size:11px;font-weight:700;margin-top:10px;"></p>
-    <p id="signupSuccess" class="hidden" style="color:var(--sage);font-size:11px;font-weight:700;margin-top:10px;">✅ Request sent! Contact Admin for approval.</p>
+    <p id="signupSuccess" class="hidden" style="color:var(--sage);font-size:11px;font-weight:700;margin-top:10px;">✅ Request received. Our team approves new agents within minutes during the webinar; try logging in after that.</p>
     <p id="loginOk" class="hidden" style="color:var(--sage);font-size:12px;font-weight:700;margin-top:10px;"></p>
     <!-- B3 #16 forgot password (owner brief 18 Nov 2026) -->
     <p id="forgotLink" style="margin-top:14px;font-size:12px;"><a href="#" onclick="tsShowForgot();return false;" style="color:var(--q-blue);font-weight:700;text-decoration:none;">Forgot password?</a></p>
@@ -5474,18 +5474,39 @@ async function handleSignup() {
     const btn     = document.getElementById('authBtn');
     if (!agency || !person || !loginId || !mobile || !email || !pass) return showToast("Please fill all fields", "error");
     btn.innerText = "SENDING REQUEST...";
+    // SIGNUP-BUSY-RETRY (owner order 20 Dec 10:43; wording: owner texts 21 Dec, relayed by S1): the server answers the exact word "Busy" only when it wrote NOTHING (handleSignup: no lock = no row),
+    // so that one reply is safe to send again. Jittered back-off 3 / 6 / 10 s (+ up to 2 s), inside ONE 60 s budget for the whole sign-up (the slowest success seen in the 20 Dec burst was 42.9 s).
+    // Never resent: a success, a refusal, a timeout, a dropped connection or an HTML page (the row may exist).
+    const errBox = document.getElementById('loginError');
+    const BUDGET_MS = 60000, BUSY_WAITS_MS = [3000, 6000, 10000], MIN_TRY_MS = 15000, t0 = Date.now();
+    const MSG_BUSY = "Still busy. Please wait a minute, then press Request Access again.";
+    const MSG_UNSURE = "We could not confirm your request. Wait a minute and try to log in; if that fails, press Request Access again.";
+    const isBusy = function (t) { return /^\s*Busy\b/i.test(t); };
     try {
-        const res    = await fetch(API_URL, { method: "POST", body: JSON.stringify({ action: "signup", username: loginId, password: pass, agencyName: agency, personName: person, mobile, email }) });
-        const result = await res.text();
+        const body = JSON.stringify({ action: "signup", username: loginId, password: pass, agencyName: agency, personName: person, mobile, email });
+        let result = "", tries = 0;
+        for (;;) {
+            const left = BUDGET_MS - (Date.now() - t0);
+            const res = await fetch(API_URL, { method: "POST", _tsTimeoutMs: Math.max(MIN_TRY_MS, left), body });
+            result = await res.text();
+            if (!isBusy(result) || tries >= BUSY_WAITS_MS.length) break;
+            const wait = BUSY_WAITS_MS[tries] + Math.floor(Math.random() * 2000);
+            if ((Date.now() - t0) + wait + MIN_TRY_MS > BUDGET_MS) break;   // not enough of the 60 s left for another try
+            errBox.innerText = "Lots of agents joining right now. Retrying in a few seconds…";
+            errBox.classList.remove('hidden');
+            btn.innerText = "ALMOST THERE...";
+            await new Promise(function (r) { setTimeout(r, wait); });
+            tries++;
+        }
         if (result.includes("Successful")) {
             document.getElementById('signupSuccess').classList.remove('hidden');
-            document.getElementById('loginError').classList.add('hidden');
+            errBox.classList.add('hidden');
             showToast("Request Sent Successfully");
         } else {
-            document.getElementById('loginError').innerText = "❌ " + result;
-            document.getElementById('loginError').classList.remove('hidden');
+            errBox.innerText = isBusy(result) ? MSG_BUSY : (/<\s*(!doctype|html|head|body)\b/i.test(result) ? MSG_UNSURE : "❌ " + result);
+            errBox.classList.remove('hidden');
         }
-    } catch (e) { showToast("Signup Failed", "error"); }
+    } catch (e) { errBox.innerText = MSG_UNSURE; errBox.classList.remove('hidden'); showToast("Signup Failed", "error"); }
     finally { btn.innerText = "Request Access"; }
 }
 
