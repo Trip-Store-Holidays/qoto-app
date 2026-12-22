@@ -5356,8 +5356,12 @@ function toggleAuthMode(mode) {
     { const _fl = document.getElementById('forgotLink'); if (_fl) _fl.style.display = isLogin ? '' : 'none'; }   // B3 #16: Forgot password? only on the Login tab
 }
 
+let _tsAuthBusy = false;   // K3b-RETRY (22 Dec): one sign-up / login at a time. A retry window can last up to 60 s; a second click (or Enter) must not start a second loop.
 async function handleAuth() {
-    authMode === 'login' ? await checkLogin() : await handleSignup();
+    if (_tsAuthBusy) return;
+    _tsAuthBusy = true;
+    try { authMode === 'login' ? await checkLogin() : await handleSignup(); }
+    finally { _tsAuthBusy = false; }
 }
 
 async function checkLogin() {
@@ -5371,8 +5375,49 @@ async function checkLogin() {
     try {
         // D-16NOV-PWD-IN-URL (P0 #2): credentials go in the POST body, never in the URL (same plain POST as signup).
         // Field names are username/password: the auth shim overwrites user/token in a JSON body when an old session is saved.
-        const res    = await fetch(API_URL, { method: "POST", body: JSON.stringify({ action: "checkLogin", username: user, password: pass }) });
-        const data   = await res.json();
+        // LOGIN-BUSY-RETRY (K3b, webinar brief 22 Dec J4): at the ~15-at-once ceiling Google's front door closes a login at ~11 s
+        // BEFORE our code runs (K4 21 Dec: 15 of 15 dropped logins wrote no LastLogin; 15 of 15 answered ones did). Sent again ONLY on
+        // such a transport failure, and only if it came back in under 20 s (dropped connection, HTTP 404/408/429/5xx, an HTML page; a later
+        // failure may have run on the server, so it is never resent, the same rule as BUILD-BUSY-RETRY). Any JSON reply (success, pending, invalid)
+        // is the answer and is shown at once. Never sent again after OUR time limit (that try may still be running and would write a
+        // token this page does not hold). Jittered back-off 4 / 8 / 12 s (+ up to 3 s) inside ONE 60 s budget, the same shape as the sign-up retry.
+        // _tsNoRetry: the page-wide shim (it never resends checkLogin after a dropped connection) neither retries nor times this call.
+        const body = JSON.stringify({ action: "checkLogin", username: user, password: pass });
+        const L_BUDGET_MS = 60000, L_WAITS_MS = [4000, 8000, 12000], L_MIN_TRY_MS = 15000, L_EARLY_MS = 20000, t0 = Date.now();
+        let data = null, tries = 0, why = '';
+        for (;;) {
+            const tryMs = Math.max(L_MIN_TRY_MS, L_BUDGET_MS - (Date.now() - t0));
+            const ctl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+            let timedOut = false;
+            const timer = ctl ? setTimeout(function () { timedOut = true; ctl.abort(); }, tryMs) : null;
+            why = '';
+            const tTry = Date.now();
+            try {
+                const res = await fetch(API_URL, ctl ? { method: "POST", _tsNoRetry: true, signal: ctl.signal, body } : { method: "POST", _tsNoRetry: true, body });
+                const text = await res.text();
+                if (res.status === 404 || res.status === 408 || res.status === 429 || res.status >= 500) why = 'busy';
+                else { try { data = JSON.parse(text); } catch (eJ) { why = 'busy'; } }   // an HTML page = Google's, not ours
+            } catch (eF) { why = timedOut ? 'timeout' : 'busy'; }
+            finally { if (timer) clearTimeout(timer); }
+            if (why === 'busy' && Date.now() - tTry >= L_EARLY_MS) why = 'late';   // came back late: it may have run (and written a token): never resent
+            if (data) break;
+            const wait = (L_WAITS_MS[tries] || 0) + Math.floor(Math.random() * 3000);
+            if (why !== 'busy' || tries >= L_WAITS_MS.length || (Date.now() - t0) + wait + L_MIN_TRY_MS > L_BUDGET_MS) break;
+            err.innerText = "Lots of agents joining right now. Retrying in a few seconds…";
+            err.classList.remove('hidden');
+            btn.innerText = "ALMOST THERE...";
+            await new Promise(function (r) { setTimeout(r, wait); });
+            tries++;
+            btn.innerText = "VERIFYING...";
+        }
+        if (!data) {
+            const msg = why === 'timeout' ? "The server did not answer in time — please try again." : "Server not responding — please try again in a minute.";
+            err.innerText = msg;
+            err.classList.remove('hidden');
+            showToast(msg, "error");
+            return;
+        }
+        err.classList.add('hidden');
         if (data.success) {
             const session = { username: data.username, token: data.token, role: data.role, agent_id: data.agent_id, isAdmin: data.role === "ADMIN", modeText: data.role === "ADMIN" ? "ADMIN MODE" : "USER MODE" };
             localStorage.setItem("tripstore_session", JSON.stringify(session));
@@ -10861,6 +10906,8 @@ window.addEventListener('DOMContentLoaded', function() {
 // SLOW-BUILD-B2 (owner 9 Dec "retry button OK"): every failure keeps the note up with a Retry button; Retry runs onAutoBuildQuote()
 // ONCE, as if the agent clicked Build (ignored while a build is running). Nothing is ever retried automatically.
 const _TS_COMPUTE_TIMEOUT_MS = 180000;
+const _TS_COMPUTE_EARLY_MS = 20000;   // BUILD-BUSY-RETRY (K3b): a failure back in under 20 s is the front door refusing, not a long build
+const _TS_BUILD_RETRY_TEXT = 'Lots of agents joining right now. Retrying in a few seconds…';
 const _TS_COMPUTE_SLOW_MS = 30000;
 const _TS_COMPUTE_SLOW_TEXT = 'Still working on your quote… Long routes can take up to 3 minutes. Please keep this page open — there is no need to click Build again.';
 const _TS_COMPUTE_FAIL_TEXT = 'The server could not answer just now. Your quote was not built. Please press Retry.';
@@ -10913,21 +10960,35 @@ async function _computeWithRetry_(body) {
     timeout.catch(function () { /* handled below; never an unhandled rejection */ });
     const init = { method: 'POST', body: JSON.stringify(body), _tsNoRetry: true };
     if (ctl) init.signal = ctl.signal;
+    const tStart = Date.now();
     try {
-        let res, text = null;
-        try {
-            res = await Promise.race([fetch(API_URL, init), timeout]);
-            if (res.ok) text = await Promise.race([res.text(), timeout]);
-        } catch (e) {
-            keepNote = true;
-            if (timedOut) { _tsBuildNote_(_TS_COMPUTE_TIMEOUT_TEXT, true); throw new Error('no answer after 3 minutes. It was not sent again — see the note at the bottom of the screen.'); }
-            _tsBuildNote_(_TS_COMPUTE_CONN_TEXT, true);
-            throw new Error('the connection to the server failed — press Retry in the note at the bottom of the screen.');
+        // BUILD-BUSY-RETRY (K3b, webinar brief 22 Dec J4). Amends SLOW-BUILD-B2 ("nothing is ever retried automatically") in ONE case:
+        // a failure back EARLY (under 20 s: dropped connection, HTTP 404/408/429/5xx, an HTML page) is sent ONCE more after 5 s
+        // (+ up to 3 s), inside the same 180 s limit. computeItinerary writes nothing (no sheet, no wallet, no save, no PDF), so a
+        // second run costs only server time. A slow failure or our 180 s limit is never sent again (_TS_COMPUTE_TIMEOUT_TEXT stays true).
+        for (let tries = 0; ; tries++) {
+            let res = null, text = null;
+            try {
+                res = await Promise.race([fetch(API_URL, init), timeout]);
+                if (res.ok) text = await Promise.race([res.text(), timeout]);
+            } catch (e) {
+                if (timedOut) { keepNote = true; _tsBuildNote_(_TS_COMPUTE_TIMEOUT_TEXT, true); throw new Error('no answer after 3 minutes. It was not sent again — see the note at the bottom of the screen.'); }
+                res = null;
+            }
+            if (text !== null) { try { return JSON.parse(text); } catch (e) { /* HTML error page */ } }
+            const early = tries === 0 && (Date.now() - tStart) < _TS_COMPUTE_EARLY_MS &&
+                (res === null || res.ok || res.status === 404 || res.status === 408 || res.status === 429 || res.status >= 500);
+            if (!early) {
+                keepNote = true;
+                if (res === null) { _tsBuildNote_(_TS_COMPUTE_CONN_TEXT, true); throw new Error('the connection to the server failed — press Retry in the note at the bottom of the screen.'); }
+                _tsBuildNote_(_TS_COMPUTE_FAIL_TEXT, true);
+                throw new Error('the server could not answer just now — press Retry in the note at the bottom of the screen.');
+            }
+            _tsBuildNote_(_TS_BUILD_RETRY_TEXT);
+            try { await Promise.race([new Promise(function (r) { setTimeout(r, 5000 + Math.floor(Math.random() * 3000)); }), timeout]); }
+            catch (e) { keepNote = true; _tsBuildNote_(_TS_COMPUTE_TIMEOUT_TEXT, true); throw new Error('no answer after 3 minutes. It was not sent again — see the note at the bottom of the screen.'); }
+            _tsBuildNote_('');
         }
-        if (text !== null) { try { return JSON.parse(text); } catch (e) { /* HTML error page */ } }
-        keepNote = true;
-        _tsBuildNote_(_TS_COMPUTE_FAIL_TEXT, true);
-        throw new Error('the server could not answer just now — press Retry in the note at the bottom of the screen.');
     } finally {
         clearTimeout(slowTimer);
         clearTimeout(killTimer);
