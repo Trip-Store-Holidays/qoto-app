@@ -5671,11 +5671,36 @@ async function loadAgentProfile() {
     } catch(e) { showToast('Could not load profile', 'error'); }
 }
 
-async function applyAgentBranding() {
-    if (isAdmin) return; // admin keeps the default quote branding
+// BRAND RETRY v1 (S3 23 Dec; S1 order after the 00:06/00:12 P4 screens): getAgentProfile was slow or failed now and then, and the silent catch left the
+// Qoto default on an agent's screen. Now: 1 try + up to 2 retries (1.5 s, then 4 s) when the reply is not a real profile; a late good reply re-applies
+// the branding, so once the agency name or logo is known the Qoto logo is gone. A real profile with blank fields = no retry (the agent has no branding).
+var TS_BRAND_RETRY_MS = [1500, 4000];
+async function _tsBrandFetchProfile_() {
     try {
         const res  = await fetch(`${API_URL}?action=getAgentProfile&username=${encodeURIComponent(window.currentUsername || '')}`);
         const data = await res.json();
+        return (data && typeof data === 'object' && !data.error && ('agencyName' in data)) ? data : null;   // the server always sends agencyName for a found row
+    } catch (e) { return null; }
+}
+async function applyAgentBranding() {
+    if (isAdmin) return; // admin keeps the default quote branding
+    const first = await _tsBrandFetchProfile_();
+    if (first) { _tsApplyAgentBrandingData_(first); return; }
+    _tsBrandRetry_(0);   // background: the login flow carries on (the Qoto default shows meanwhile, as before)
+}
+function _tsBrandRetry_(n) {
+    if (n >= TS_BRAND_RETRY_MS.length) return;
+    setTimeout(async function () {
+        if (String(window.currentRole || '').trim().toUpperCase() !== 'AGENT') return;   // logged out / another role meanwhile
+        const d = await _tsBrandFetchProfile_();
+        if (!d) { _tsBrandRetry_(n + 1); return; }
+        _tsApplyAgentBrandingData_(d);
+        if (typeof tsBrandProposalDefault_ === 'function') tsBrandProposalDefault_();   // only puts the Qoto logo back if the profile has neither logo nor name
+    }, TS_BRAND_RETRY_MS[n]);
+}
+function _tsApplyAgentBrandingData_(data) {
+    if (isAdmin) return;
+    try {
         // One-time-per-session prompt: agent has no logo on file → invite them to upload.
         // Gated by sessionStorage flag set in dismissLogoPrompt(). AGENT role only (applyAgentBranding
         // is not called for ADMIN/INTERNAL — see launchApp gate at currentRole === 'AGENT').
